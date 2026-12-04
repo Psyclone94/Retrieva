@@ -1,118 +1,147 @@
 # RETRIEVA – Semantic & Hybrid Search Engine
 
-RETRIEVA is a learning project for building a search system that can find relevant scientific documents from natural language queries. The long-term objective is to compare and combine three retrieval approaches: vector search (semantic similarity), BM25 keyword search, and hybrid retrieval (a combination of semantic and lexical results).
+RETRIEVA is a learning and portfolio project that builds a search system for scientific documents. It ingests and chunks the BEIR SciFact corpus, supports dense vector retrieval and BM25 lexical retrieval, combines ranked results with Reciprocal Rank Fusion (RRF), and evaluates retrieval against relevance judgments (qrels).
 
-At present, the implemented pipeline prepares and persists SciFact documents as text chunks. The retrieval approaches are future work; having files with retrieval-related names in the repository does not mean those approaches are implemented.
+The repository implements Steps 1–5 described below. The reported evaluation scores are initial baselines; a known difference in document deduplication means they are not yet a fair final comparison.
 
-## Current project progress
+## Project progress
 
 | Step | Status | Scope |
 | --- | --- | --- |
-| Step 1: ingestion, processing, chunking, persistence, and validation | Completed | Inspect the dataset, load and clean documents, create chunks, persist them as JSONL, and validate the saved records. |
-| Step 2: retrieval and search evaluation | Not started | Vector embeddings and search, BM25, hybrid retrieval, and retrieval evaluation. |
+| Step 1: ingestion and preprocessing | Implemented | Inspect and load SciFact data, validate and normalize documents, chunk, persist as JSONL, and reload chunks. |
+| Step 2: embeddings and vector search | Implemented | Generate and persist normalized 384-dimensional embeddings, reuse stored embeddings, and retrieve top-ranked chunks by vector similarity. |
+| Step 3: BM25 keyword retrieval | Implemented | Tokenize chunk text and rank chunks with BM25Okapi. |
+| Step 4: hybrid retrieval | Implemented | Fuse vector and BM25 rankings with RRF, with optional parent-document deduplication. |
+| Step 5: retrieval evaluation | Implemented; fairness correction pending | Evaluate judged queries with Recall@K. The current method comparisons use different document-level ranking policies. |
 
-## Technology stack
+## Technology and installation
 
-| Technology | Use in this project |
-| --- | --- |
-| Python | Implements the ingestion and data processing pipeline. |
-| Pandas | Reads Parquet files and iterates through corpus records. |
-| PyArrow | A Pandas Parquet engine needed to read the supplied Parquet data. |
-| LangChain Text Splitters | Provides `RecursiveCharacterTextSplitter` for character-based chunking. |
-| JSON / JSONL | JSON represents each chunk; JSON Lines stores one JSON record per line in `data/processed/chunks.jsonl`. |
-| Pytest | Checks the persisted chunk count, uniqueness of chunk IDs, required fields, and non-empty text. |
-| Hugging Face BEIR SciFact | Scientific claim verification dataset used as the corpus, queries, and relevance data. |
-
-`requirements.txt` is currently empty. The code imports Pandas and `langchain_text_splitters`; reading Parquet also requires a Parquet engine such as PyArrow. The project uses pytest for its tests. Install the current runtime and test dependencies with:
+The code uses Python, Pandas and PyArrow for Parquet data, NumPy, LangChain Text Splitters, Sentence Transformers, `rank-bm25` / BM25Okapi, and pytest. `requirements.txt` currently declares only `rank-bm25`; it does not pin versions or declare the other imported packages. Install the declared package and the source/test dependencies with:
 
 ```bash
-python -m pip install pandas pyarrow langchain-text-splitters pytest
+python -m pip install -r requirements.txt pandas pyarrow numpy langchain-text-splitters sentence-transformers pytest
 ```
 
-## Dataset information
+The source uses local paths relative to the repository root. Run commands from that directory. The embedding model is downloaded/loaded by Sentence Transformers when first needed; this project does not configure a remote embedding service.
 
-The local data is the BEIR SciFact dataset. The supplied dataset is described as containing 5,183 corpus documents, 1,109 queries, and 339 relevance judgments. Corpus and query data are stored in Parquet files; the test qrels are stored as a tab-separated TSV file.
+## Dataset
 
-| Data | Local file | Meaning |
+The local dataset is BEIR SciFact:
+
+| Data | Path | Meaning |
 | --- | --- | --- |
-| Corpus | `data/raw/corpus/corpus-00000-of-00001.parquet` | The documents a search system can retrieve. Each record includes an identifier (`_id`), title, and text. |
-| Queries | `data/raw/queries/queries-00000-of-00001.parquet` | Search questions or claims that a retrieval system receives. |
-| Qrels | `data/raw/qrels/test.tsv` | Query relevance judgments: which corpus document IDs are relevant to each query, and their relevance labels. |
+| Corpus | `data/raw/corpus/corpus-00000-of-00001.parquet` | Searchable documents with `_id`, title, and text. |
+| Queries | `data/raw/queries/queries-00000-of-00001.parquet` | Query IDs and query text. |
+| Qrels | `data/raw/qrels/test.tsv` | Judgments linking query IDs to corpus document IDs and relevance scores. |
 
-In a retrieval evaluation, a system runs each query against the corpus and returns ranked documents. Its results are compared with qrels to measure whether relevant documents appear near the top. The current code inspects all three data sources, but it does not yet run retrieval or compute evaluation metrics.
+The project dataset figures are **5,183 corpus documents**, **1,109 queries**, and **339 qrels rows/relevance judgments**, covering **300 unique judged query IDs**. Corpus means the documents to search, queries are the search inputs, and qrels (query relevance judgments) identify which corpus documents are relevant for a query. In this dataset, qrels uses `query-id`, `corpus-id`, and `score` columns.
 
-## Step 1: implementation details
+## Implemented steps
 
-### 1. Dataset inspection
+### Step 1 – Data ingestion and preprocessing
 
-`src/ingestion/inspect_dataset.py` reads the corpus and queries with `pandas.read_parquet()` and qrels with `pandas.read_csv(..., sep="\t")`. It prints sample rows, columns, and record counts. It also computes corpus word counts and prints descriptive statistics and the five longest documents. This is an inspection script; it does not modify the source dataset.
+`src/ingestion/inspect_dataset.py` inspects the corpus and query Parquet files and qrels TSV: it prints sample rows, columns, counts, corpus word-count statistics, and the five longest documents. It is an inspection script and does not transform the raw dataset.
 
-### 2. Document loading
+`src/ingestion/document_loader.py` loads corpus records from Parquet and builds records with `document_id`, `title`, `text`, and `metadata`. It drops records with empty IDs or text and removes duplicate document IDs in `validate_documents()`. Whitespace runs in titles and text are collapsed to a single space. The loader converts source values to strings; robust handling of null values remains a limitation.
 
-`src/ingestion/document_loader.py` reads the corpus Parquet file into a Pandas DataFrame, iterates over its rows with `iterrows()`, and builds a Python dictionary for each document with `document_id`, `title`, `text`, and `metadata`. The metadata currently records `source: scifact`.
+`src/ingestion/chunker.py` uses `RecursiveCharacterTextSplitter` with a **1,000-character chunk size** and **150-character overlap**. It tries paragraph breaks, line breaks, `". "`, spaces, then individual characters. Each chunk has a zero-based ID of the form `<document_id>_chunk_<index>`, retains its parent `document_id`, title, and metadata, and contains a text passage.
 
-### 3. Validation and whitespace cleaning
+`src/ingestion/storage.py` writes chunks as UTF-8 JSON Lines to `data/processed/chunks.jsonl` and reads them back one line at a time. `src/main.py` runs loading, validation, chunking, persistence, then reloads and prints a sample as a persistence check. The project records **5,183 corpus documents** and **10,302 generated chunks**.
 
-`validate_documents()` skips records with an empty document ID or text and drops duplicate document IDs using a set. It normalizes whitespace in title and text with `" ".join(value.split())`: runs of whitespace become one space, and leading and trailing whitespace disappear. The loader converts values to strings before this validation; robust handling of null values is a future improvement.
+### Step 2 – Embeddings and vector search
 
-### 4. Recursive document chunking
+`src/embeddings/embedding_model.py` loads `sentence-transformers/all-MiniLM-L6-v2`. Sentence Transformers encodes text locally into dense numeric vectors; this model produces **384-dimensional** embeddings. A dimension is one numeric coordinate in the vector representation. Similar meanings can map to nearby vectors even when their wording differs, so semantic retrieval can find relevant passages without requiring exact keyword overlap.
 
-`src/ingestion/chunker.py` uses `RecursiveCharacterTextSplitter` with a chunk size of **1,000 characters** and an overlap of **150 characters**. It tries these separators in order:
+The vector-search runner encodes chunk text with `normalize_embeddings=True` and saves the resulting matrix as `data/processed/embeddings.npy`. If that file exists, `src/run_vector_search.py` loads it instead of regenerating embeddings, then validates that it is a two-dimensional matrix of shape `(number_of_chunks, 384)`. The reusable `generate_embeddings()` helper does not itself request normalization; the executable search and evaluation paths explicitly request normalized embeddings for both corpus chunks and queries.
 
-```python
-["\n\n", "\n", ". ", " ", ""]
+`src/retrieval/vector_search.py` ranks chunks by NumPy dot product. With L2-normalized vectors, dot product equals cosine similarity. Results include both `chunk_id` and parent `document_id`, allowing passage results to be traced and later grouped by source document. The same module includes a manual cosine similarity implementation that checks for a zero-vector denominator.
+
+### Step 3 – BM25 keyword retrieval
+
+`src/retrieval/bm25_search.py` tokenizes text using lowercase conversion and the regular expression `\b\w+\b`, builds a `BM25Okapi` index over chunk text, and returns ranked chunks with their IDs, text, and scores. BM25 is a lexical method: it scores query terms using their frequency in a passage and their distribution across the indexed collection, with document-length normalization.
+
+Lexical matching can miss relevant passages when the query and passage use different words. This vocabulary mismatch includes synonyms and alternate expressions—for example, “lung cancer” and “pulmonary malignancy”—that may be related in meaning without sharing the same tokens.
+
+### Step 4 – Hybrid retrieval
+
+`src/retrieval/hybrid_search.py` implements Reciprocal Rank Fusion. It combines ranked lists by adding a contribution for each rank:
+
+```text
+RRF_score(d) = Σ 1 / (k + rank(d))
 ```
 
-This means it first tries to split at paragraph boundaries, then line breaks, sentence-like `". "` boundaries, spaces, and finally individual characters when needed to satisfy the size limit. Chunking makes long documents small enough to process and retrieve as focused passages. Overlap carries some surrounding context across adjacent chunks, reducing the chance that a useful sentence or idea is split away from its context.
+The configured RRF constant is **k = 60**; ranks begin at 1. RRF uses rank positions rather than adding incomparable raw vector and BM25 scores. The implementation fuses items by `chunk_id` and accumulates scores for chunks appearing in multiple lists. It can optionally deduplicate by parent `document_id` while traversing fused results. This document-level deduplication is a presentation/ranking policy applied after fusion; it does not change the RRF formula or the per-chunk score calculation.
 
-### 5. Chunk and document IDs
+Hybrid retrieval can combine semantic matches found by vectors with exact lexical matches found by BM25. `src/run_hybrid_search.py` retrieves candidate chunks from both methods, fuses them, deduplicates parent documents, and prints the first five hybrid results.
 
-Each chunk preserves its parent `document_id` and gets an ID in the form `<document_id>_chunk_<zero-based-index>`. These IDs identify a chunk uniquely within a document and make it possible to trace a retrieved passage back to its source document.
+### Step 5 – Retrieval evaluation
 
-### 6. Chunk persistence and loading
+`src/evaluation/evaluate_retrieval.py` reads qrels and query Parquet data. Qrels query IDs are integers in the TSV while query IDs in the Parquet dataset are strings, so the evaluator converts both query IDs to strings before joining; it also normalizes corpus IDs. It evaluates **only queries with relevance judgments**. Queries absent from qrels are unjudged, not known-irrelevant, and must not be scored as if they had no relevant documents.
 
-`src/ingestion/storage.py` creates the output directory if needed, then writes each chunk as one JSON object per line to `data/processed/chunks.jsonl`. It uses UTF-8 and `ensure_ascii=False`, preserving readable non-ASCII text. `load_chunks()` reads the file line by line and deserializes each line with `json.loads()`.
+Retrieved units are chunks, while qrels refer to corpus documents. Evaluation therefore maps each retrieved chunk to its parent `document_id` before comparing the result to qrels. `src/evaluation/metrics.py` implements Recall@K for a query:
 
-JSONL is convenient for record-oriented processing: records can be read one at a time, and adding or inspecting a record does not require parsing a single enclosing JSON array. The current writer opens the output in write mode, so each run replaces the previous output file.
+```text
+Recall@K = Relevant documents retrieved in top K / Total relevant documents
+```
 
-### 7. Pipeline and validation
+Recall measures whether known relevant documents are retrieved (coverage); it does **not** measure whether an LLM-generated answer is factually correct.
 
-`src/main.py` runs loading, validation, chunking, saving, and reloading in that order. It prints the generated and loaded chunk counts and the first loaded record as a persistence check. The checked-in output contains **10,302 chunks**, and `tests/test_chunks.py` asserts that count. The tests also verify that chunk IDs are unique, every record has the required fields, and no chunk has empty text.
+The current run produced these **initial baseline results**, not final benchmark results:
 
-The dataset figures above (5,183 documents, 1,109 queries, 339 qrels) are the supplied project figures. They were not re-counted in this environment because Pandas is not installed. The source code and test confirm the configured chunking behavior and expected chunk count, but there is no automated test here for source dataset counts or cleaning behavior.
+| Retrieval method | Recall@5 | Recall@10 |
+| --- | ---: | ---: |
+| Vector | 0.7059 | 0.7750 |
+| BM25 | 0.6931 | 0.7421 |
+| Hybrid | 0.7534 | 0.8277 |
+
+**Evaluation fairness limitation:** Vector and BM25 currently retrieve top-K chunks and then deduplicate parent document IDs. Hybrid fuses candidate lists, deduplicates parent document IDs, and then selects top-K documents. These are different document-level ranking conditions, so the three methods are not yet compared fairly. The scores above are recorded as-is and have not been corrected or recalculated; correct the ranking policy and recalculate before treating them as a fair final comparison.
+
+`src/evaluation/inspect_qrels.py` prints one qrels query, its matching query text, and its judged relevant documents. `src/evaluation/failure_analysis.py` exists but is empty; failure analysis is not implemented.
 
 ## Architecture and data flow
 
 ```mermaid
-flowchart LR
+flowchart TD
     A[SciFact Dataset] --> B[Dataset Inspection]
-    B --> C[Document Loader]
-    C --> D[Document Validation]
+    B --> C[Document Loading]
+    C --> D[Validation and Whitespace Normalization]
     D --> E[Recursive Chunking]
     E --> F[JSONL Persistence]
     F --> G[Chunk Loading]
-    G --> H[Pytest Validation]
+    G --> H[Embedding Generation]
+    H --> I[Vector Search]
+    G --> J[BM25 Index]
+    J --> K[BM25 Search]
+    I --> L[Reciprocal Rank Fusion]
+    K --> L
+    L --> M[Hybrid Results]
+    N[Queries] --> Q[Recall@K Evaluation]
+    O[Qrels] --> Q
+    P[Retrieved Document IDs] --> Q
 ```
 
-## Project folder structure
+The inspection step reads the raw corpus, queries, and qrels. Ingestion loads corpus documents, validates/normalizes them, chunks them, and persists JSONL. Loaded chunks feed both embedding/vector search and the BM25 index. Vector and BM25 ranked results feed RRF for hybrid results. Evaluation compares retrieved parent document IDs for judged queries against qrels.
+
+## Project structure
 
 ```text
 .
 ├── data/
 │   ├── processed/
-│   │   └── chunks.jsonl
+│   │   ├── chunks.jsonl
+│   │   └── embeddings.npy
 │   └── raw/
-│       ├── corpus/
-│       │   └── corpus-00000-of-00001.parquet
-│       ├── queries/
-│       │   └── queries-00000-of-00001.parquet
-│       └── qrels/
-│           └── test.tsv
+│       ├── corpus/corpus-00000-of-00001.parquet
+│       ├── queries/queries-00000-of-00001.parquet
+│       └── qrels/test.tsv
 ├── src/
 │   ├── embeddings/
-│   │   └── embedding_model.py
+│   │   ├── embedding_model.py
+│   │   └── embedding_store.py
 │   ├── evaluation/
+│   │   ├── evaluate_retrieval.py
 │   │   ├── failure_analysis.py
+│   │   ├── inspect_qrels.py
 │   │   └── metrics.py
 │   ├── ingestion/
 │   │   ├── chunker.py
@@ -123,132 +152,297 @@ flowchart LR
 │   │   ├── bm25_search.py
 │   │   ├── hybrid_search.py
 │   │   └── vector_search.py
-│   └── main.py
+│   ├── main.py
+│   ├── run_bm25_search.py
+│   ├── run_hybrid_search.py
+│   └── run_vector_search.py
 ├── tests/
-│   └── test_chunks.py
-├── README.md
-└── requirements.txt
+│   ├── temporary.py
+│   ├── test_chunks.py
+│   ├── test_embeddings.py
+│   │   └── executable experiment; no pytest test functions
+│   ├── test_metrics.py
+│   └── test_vector_search.py
+├── pytest.ini
+├── requirements.txt
+└── README.md
 ```
 
-The `embeddings`, `retrieval`, and `evaluation` modules are present in the tree, but Step 1's executable pipeline does not use them. Their presence alone is not evidence that embeddings, search, or metrics are implemented.
+## Running the project
 
-## How to run
-
-Run these commands from the repository root. The relative paths in the code expect that working directory.
+Run from the repository root. Ingestion creates/replaces the processed chunk JSONL file; the search and evaluation runners expect that file to exist. Vector and hybrid search also expect the embedding file, which the vector runner creates on its first run.
 
 ```bash
-# Install runtime and test dependencies (requirements.txt is currently empty)
-python -m pip install pandas pyarrow langchain-text-splitters pytest
-
-# Inspect dataset samples and statistics
+# Inspect raw dataset structure and counts
 python -m src.ingestion.inspect_dataset
 
-# Run ingestion, chunking, persistence, and reload verification
+# Ingest, validate, chunk, persist, and reload corpus passages
 python -m src.main
 
-# Validate the persisted chunk file
+# Generate embeddings if missing, then run a vector search
+python -m src.run_vector_search
+
+# Build and run BM25 search
+python -m src.run_bm25_search
+
+# Run vector + BM25 fusion
+python -m src.run_hybrid_search
+
+# Inspect one judged query and its relevant documents
+python -m src.evaluation.inspect_qrels
+
+# Evaluate Recall@5 and Recall@10
+python -m src.evaluation.evaluate_retrieval
+
+# Run pytest-discovered tests
 python -m pytest
 ```
 
-The main script prints the generated and reloaded chunk totals (expected: `10302`) and a sample chunk. The tests expect `data/processed/chunks.jsonl` to exist and validate its count, ID uniqueness, required fields (`chunk_id`, `document_id`, `title`, `text`, `metadata`), and non-empty text. They do not invoke the pipeline automatically, so run `main.py` first if the processed file has not been generated.
+`pytest.ini` sets `pythonpath = .` and `testpaths = tests`. The chunk tests read the persisted artifact and therefore require ingestion output. `tests/test_embeddings.py` is named like a test module but contains top-level executable code and no `test_*` functions; pytest may import and execute it during discovery, including loading the embedding model. It is an experiment that prints vector shapes and norms, not an assertion-based embedding test. `tests/temporary.py` has no pytest test functions.
+
+## What the tests validate
+
+- `tests/test_chunks.py`: the persisted file has 10,302 records, chunk IDs are unique, each record has required fields, and text is non-empty.
+- `tests/test_vector_search.py`: manual cosine similarity for same-direction, perpendicular, opposite, and zero vectors.
+- `tests/test_metrics.py`: Recall@K calculation and the empty-relevance behavior.
+- `tests/test_embeddings.py`: a top-level experiment that generates embeddings and prints their shape and pre/post manually normalized L2 norms; it does not assert behavior.
+
+There are no integration tests covering the complete ingestion-to-retrieval pipeline, BM25 ranking, RRF ranking, or end-to-end evaluation.
 
 ## Python concepts used
 
-| Concept | Explanation and small example |
+| Concept | Explanation |
 | --- | --- |
-| Pandas DataFrame | A table-like object, similar to a database result set or a collection of rows. `pd.read_parquet(path)` loads a Parquet table into a DataFrame. |
-| `iterrows()` | Iterates over a DataFrame as `(index, row)` pairs. Here, each `row` provides values for one corpus record. It is easy to understand, though for large data workloads vectorized operations are often faster. |
-| Dictionaries | Key-value records, similar to a Java `Map<String, Object>`: `{"document_id": "42", "text": "..."}`. |
-| Lists and `append()` | Ordered, resizable collections, similar to `ArrayList`. The loader uses `documents.append(document)` to collect records. |
-| Sets | Collections of unique values, similar to `HashSet`. `seen_ids` tracks document IDs already accepted. |
-| `split()` and `join()` | `text.split()` divides on whitespace; `" ".join(parts)` joins with one space. Together they collapse repeated whitespace. |
-| Vectorized Pandas operations | Apply operations to a whole Series without writing a Python loop. The inspection script uses `corpus["text"].str.split().str.len()` to calculate word counts. |
-| `pathlib.Path` | Object-oriented filesystem paths. `Path("data/processed/chunks.jsonl")` supports operations such as `open()` and `parent.mkdir(...)`. |
-| JSON serialization and deserialization | `json.dumps(record)` turns a Python dictionary into JSON text; `json.loads(line)` turns JSON text back into Python values. |
-| JSONL | A text file containing one complete JSON value on each line. Each line can be parsed independently. |
-| List comprehensions | A concise way to build a list from an iterable, similar to mapping in a loop: `[json.loads(line) for line in file]`. |
-| Pytest assertions | `assert condition` fails a test when the condition is false. For example, `assert len(chunk_ids) == len(set(chunk_ids))` checks uniqueness. |
+| Pandas DataFrame | Table-like data structure; comparable to a database result set. `pd.read_parquet()` loads a Parquet table. |
+| Dictionaries and lists | Key/value records and ordered collections, similar to Java `Map<String, Object>` and `ArrayList`. |
+| Sets | Collections of unique values, similar to Java `HashSet`; used for duplicate IDs and relevant-document comparisons. |
+| `pathlib.Path` | Object-oriented filesystem paths with operations such as `open()` and `mkdir()`. |
+| JSON and JSONL | JSON serializes records; JSONL stores one JSON record per line for line-oriented processing. |
+| NumPy arrays | Dense numeric matrices and vector operations used for embeddings and dot-product ranking. |
+| Pytest assertions | Assertions fail a test when an expected condition is false; `pytest.approx` handles floating-point comparisons. |
 
 ## Interview preparation
 
+Answers start with an intuitive explanation, then add the technical detail. Java comparisons are included where useful.
+
 ### 1. Why do we need document ingestion?
 
-**Simple:** Search needs its source data in a consistent, usable form. Ingestion reads documents and prepares them for later indexing.
+**Simple:** Search needs source data in a consistent form. Ingestion reads and prepares those records for indexing.
 
-**Technical:** Ingestion is the boundary between raw source formats and the representation consumed by downstream indexing and retrieval. It is where records are loaded, normalized, validated, enriched with metadata, and assigned stable identifiers. Here the corpus Parquet records are converted into dictionaries with a common schema.
-
-**Example:** A Parquet row with `_id`, `title`, and `text` becomes a record with `document_id`, `title`, `text`, and source metadata.
+**Technical:** It is the boundary between raw source formats and downstream indexing: records are loaded, normalized, validated, assigned identifiers, and enriched with metadata. Here, a Parquet row becomes a dictionary with `document_id`, title, text, and source metadata.
 
 ### 2. Why do we clean documents?
 
-**Simple:** Extra whitespace and invalid or repeated records make data harder to split, inspect, and search.
+**Simple:** Invalid records and inconsistent whitespace make data harder to split, inspect, and search.
 
-**Technical:** Normalization reduces superficial variation and makes chunk boundaries and stored text more predictable. Filtering empty identifiers/text and duplicate IDs also protects downstream joins and indexing from invalid or ambiguous records. The current implementation does this basic cleaning, while stronger null and schema validation remains future work.
-
-**Example:** `"  A\n\nclaim  "` becomes `"A claim"` after whitespace normalization.
+**Technical:** Normalization makes stored text and chunking more predictable. Filtering empty IDs/text and duplicate IDs avoids invalid or ambiguous records. Null/schema validation could be stronger because source fields are converted to strings.
 
 ### 3. What is document chunking?
 
-**Simple:** Chunking splits a long document into smaller text passages.
+**Simple:** Chunking divides a long document into smaller passages that can be retrieved independently.
 
-**Technical:** Retrieval systems commonly index and return passages rather than entire long documents. Smaller units can improve retrieval precision and fit model input limits. This project splits the document text and carries the document title, ID, and metadata into each resulting record.
-
-**Example:** A 2,400-character article becomes several passages of roughly 1,000 characters each.
+**Technical:** Passage-level indexing can return a focused part of a long source. This implementation applies recursive character splitting and carries parent IDs and metadata into each chunk.
 
 ### 4. Fixed-size vs. recursive chunking?
 
-**Simple:** Fixed-size chunking cuts text at a fixed interval. Recursive chunking tries preferred boundaries first, such as paragraphs and sentences.
+**Simple:** Fixed-size chunking cuts at an interval; recursive chunking tries preferred boundaries such as paragraphs and line breaks first.
 
-**Technical:** Fixed character windows are straightforward and predictable but can split sentences or concepts arbitrarily. Recursive character splitting applies an ordered separator hierarchy and falls back to finer boundaries when a larger semantic boundary cannot satisfy the configured size. This implementation uses character length, not token count, and its sentence separator is the literal `". "`.
+**Technical:** The splitter follows an ordered separator list, falling back to finer separators to meet the size constraint. It uses character length rather than token count; `". "` is a literal sentence-like separator.
 
 ### 5. What is chunk overlap?
 
-**Simple:** Overlap repeats some text at the end of one chunk and the beginning of the next so context is not abruptly lost.
+**Simple:** A small region is repeated in adjacent chunks to preserve context near a boundary.
 
-**Technical:** A non-zero overlap can preserve cross-boundary context for retrieval and downstream model input, at the cost of duplicated text and a larger index. The configured overlap is 150 characters.
-
-**Example:** If chunk one ends with a definition that continues in chunk two, the shared region can help either chunk make sense when retrieved alone.
+**Technical:** Overlap can keep related ideas together for retrieval, at the cost of repeated text and a larger index. This project uses 150 characters.
 
 ### 6. Why use document IDs and chunk IDs?
 
-**Simple:** They let us identify an individual passage and find which original document it came from.
+**Simple:** A chunk ID identifies a passage; its document ID points back to the original article.
 
-**Technical:** The parent ID supports grouping, deduplication, attribution, and joining search results back to source records. A chunk-level ID distinguishes passages from the same document. IDs here are built from the document ID and a zero-based chunk index.
+**Technical:** Chunk IDs distinguish passages from one source, while parent IDs support attribution, grouping, deduplication, and evaluation joins. This resembles a child row carrying a foreign key to its parent record.
 
-### 7. Why JSONL instead of a regular JSON array?
+### 7. Why JSONL instead of a JSON array?
 
-**Simple:** JSONL stores one record on each line, which is easy to read and process record by record.
+**Simple:** Each line is a standalone record that can be inspected and read independently.
 
-**Technical:** A JSON array requires a surrounding structure and is commonly parsed as one document. JSONL supports line-oriented streaming, incremental inspection, and record-by-record parsing. This code still loads all records into memory when `load_chunks()` is called.
+**Technical:** Line-oriented processing avoids a single enclosing array and supports streaming patterns. This loader nevertheless collects all records in memory.
 
 ### 8. Why preserve metadata?
 
-**Simple:** Metadata says where a passage came from and helps identify its source.
+**Simple:** Metadata records where a passage came from and helps identify its source.
 
-**Technical:** Metadata enables filtering, provenance, auditing, display, and later joins without embedding those attributes into the passage text. Each chunk currently preserves the document title and `source: scifact` metadata as well as its document ID.
+**Technical:** Provenance and attributes can be displayed, filtered, audited, or joined without mixing them into passage text. Chunks retain title, document ID, and `source: scifact` metadata.
 
-### 9. Difference between Corpus, Queries, and Qrels?
+### 9. What are embeddings?
 
-**Simple:** The corpus is what the system searches; queries are what users ask; qrels say which corpus results are relevant to each query.
+**Simple:** An embedding is a list of numbers that represents the meaning of text.
 
-**Technical:** The corpus maps document IDs to content. The query set supplies query IDs and query text. Qrels are ground-truth relevance judgments linking query IDs to document IDs, often with graded relevance values. An evaluator uses these judgments to compare a ranked result list with known relevant documents. This project currently inspects qrels but does not yet evaluate ranked results.
+**Technical:** An encoder maps text into a dense vector space in which semantic relationships are represented by geometric proximity. Similar wording is not required for semantically related text to be close.
 
-### 10. What tests are present and what do they validate?
+### 10. Why use Sentence Transformers?
 
-**Simple:** The tests check that the saved chunks have the expected count, unique IDs, required keys, and non-empty text.
+**Simple:** It provides a ready-to-use model that converts sentences or passages into vectors suited to similarity search.
 
-**Technical:** `tests/test_chunks.py` reads the JSONL artifact and asserts exactly 10,302 records; verifies that `chunk_id` values are unique; checks that each object contains `chunk_id`, `document_id`, `title`, `text`, and `metadata`; and rejects whitespace-only chunk text. These are artifact-level invariants. They do not test dataset loading, cleaning edge cases, chunk boundary quality, or retrieval relevance.
+**Technical:** Sentence Transformers wraps transformer encoders and a convenient batching/encoding API. This project loads `sentence-transformers/all-MiniLM-L6-v2` locally and encodes corpus chunks and queries.
 
-## Known limitations and future improvements
+### 11. What does embedding dimension 384 mean?
 
-These are possible next steps; they are not implemented in Step 1:
+**Simple:** Each piece of text is represented by 384 numeric values.
 
-- Improve missing-value and schema validation before converting values to strings.
-- Make chunk size and overlap configurable.
-- Explore token-based chunking for model context limits.
-- Evaluate chunk quality and boundary behavior on representative documents.
-- Add automated validation for source dataset counts, fields, and relationships.
-- Generate vector embeddings and implement vector search with cosine similarity.
-- Implement BM25 keyword retrieval.
-- Combine lexical and semantic results with hybrid retrieval.
-- Evaluate retrieval quality against qrels, including Recall@K and other ranking metrics.
+**Technical:** The model output for one text is a 384-element vector, and the corpus matrix has one row per chunk and 384 columns. These coordinates are learned features, not 384 human-readable labels.
+
+### 12. What is cosine similarity?
+
+**Simple:** It measures how similar two vectors point in direction.
+
+**Technical:** Cosine similarity is the dot product divided by the product of vector magnitudes. It is invariant to vector magnitude, and the implementation rejects a zero-vector denominator.
+
+### 13. Why normalize embeddings?
+
+**Simple:** Normalization gives each nonzero vector length one, so comparison focuses on direction.
+
+**Technical:** For unit L2 vectors, cosine similarity equals dot product. This makes all corpus similarities computable efficiently with one NumPy matrix-vector dot product. The search paths request normalized embeddings from the model.
+
+### 14. Vector search vs. keyword search?
+
+**Simple:** Vector search can match related meanings; keyword search rewards matching words.
+
+**Technical:** Dense retrieval ranks embedding similarity; lexical retrieval such as BM25 scores token overlap with term and collection statistics. Dense retrieval may capture paraphrases while lexical retrieval can be strong for exact terms, names, and identifiers.
+
+### 15. How does BM25 work conceptually?
+
+**Simple:** BM25 gives stronger scores when query words occur in a passage, while accounting for how common each word is and how long the passage is.
+
+**Technical:** BM25 is a probabilistic lexical ranking function with term-frequency saturation, inverse document-frequency weighting, and document-length normalization. This implementation uses BM25Okapi from `rank-bm25` over tokenized chunks.
+
+### 16. What is vocabulary mismatch?
+
+**Simple:** It happens when a query and a relevant passage use different words for the same idea.
+
+**Technical:** Exact lexical overlap can be low for synonyms, paraphrases, spelling variants, or domain-specific alternatives. A vector retriever can help when semantic similarity bridges the wording difference.
+
+### 17. What is hybrid retrieval?
+
+**Simple:** It combines results from more than one retrieval method—in this project, vector and BM25 search.
+
+**Technical:** A fusion stage combines independent rankings so dense semantic matching and lexical matching both contribute to candidate ordering.
+
+### 18. What is Reciprocal Rank Fusion?
+
+**Simple:** Each result earns a contribution based on its position in each ranked list; results ranked highly by multiple methods tend to rise.
+
+**Technical:** RRF sums `1 / (k + rank)` over lists where a result appears. Here, `k` is 60 and ranks start at 1. This implementation fuses chunk IDs and optionally deduplicates parent documents afterward.
+
+### 19. Why use rank fusion instead of adding raw scores?
+
+**Simple:** Different search methods produce scores on different scales, so adding those scores directly can give one method too much influence.
+
+**Technical:** Vector similarities and BM25 scores are not calibrated to a shared range. RRF uses ordinal rank positions, avoiding a direct comparison between incompatible score magnitudes.
+
+### 20. Why deduplicate by document ID?
+
+**Simple:** Several high-ranked chunks can come from the same article; deduplication gives the user a broader set of source documents.
+
+**Technical:** Parent-document deduplication is a result-list policy that keeps the first/highest-ranked chunk per document. It changes which document candidates occupy top K, so its timing must be consistent when comparing retrieval methods.
+
+### 21. What are Corpus, Queries, and Qrels?
+
+**Simple:** The corpus is what search can find, queries are what it searches for, and qrels record known relevant documents for queries.
+
+**Technical:** Qrels map `query-id` to `corpus-id` with a relevance score. The evaluator converts query and corpus IDs to strings because their source types differ, then matches only query IDs present in qrels.
+
+### 22. What is Recall@K?
+
+**Simple:** It asks what fraction of a query’s known relevant documents appeared in the first K results.
+
+**Technical:** Recall@K is the count of relevant retrieved documents among the top K divided by the total number of relevant documents for that query. Evaluation reports the average across judged queries.
+
+### 23. Why is unjudged not the same as irrelevant?
+
+**Simple:** A document or query without a judgment has unknown relevance; it has not necessarily been judged irrelevant.
+
+**Technical:** Incomplete qrels contain explicit judgments only for some query-document pairs. Treating absent queries as having zero relevant documents incorrectly turns missing labels into negative labels. This evaluator limits its query set to judged query IDs.
+
+### 24. Why map chunks to parent documents?
+
+**Simple:** Qrels identify whole corpus documents, but retrieval returns passages, so the result IDs must be translated to the same level as the labels.
+
+**Technical:** Each result’s `document_id` is compared with qrels `corpus-id`; otherwise chunk IDs cannot join to document-level relevance judgments. Multiple chunks from one source must also be handled according to a document-ranking policy.
+
+### 25. What is evaluation fairness here?
+
+**Simple:** Methods should be compared with the same rules for producing the evaluated top-K documents.
+
+**Technical:** Vector and BM25 currently select K chunks before parent-document deduplication; hybrid deduplicates during fusion and then truncates to K documents. This changes candidate counts and ranking conditions. The baseline figures are therefore preliminary until all methods use a consistent document-level policy and scores are recalculated.
+
+### 26. What are the limitations of Recall@K?
+
+**Simple:** Recall shows whether relevant documents were found, but not whether the top results are precise or ordered well, nor whether an answer is correct.
+
+**Technical:** Recall ignores non-relevant results except through the fixed cutoff and does not distinguish rank positions within the top K. It also depends on qrels coverage and relevance definitions. Precision@K, MRR, and answer-level evaluation can provide complementary views; these are pending work here.
+
+### 27. What tests exist?
+
+**Simple:** There are checks for chunk artifacts, cosine similarity, and Recall@K; the embedding file is an experiment rather than an assertion-based test.
+
+**Technical:** `test_chunks.py` validates persisted chunk count and fields, `test_vector_search.py` validates cosine cases, and `test_metrics.py` checks Recall behavior. There are no complete pipeline integration tests. `test_embeddings.py` executes at module import and prints shape/norms without pytest test functions.
+
+## Known limitations and next steps
+
+These items remain pending:
+
+- Make document-level ranking and deduplication consistent across Vector, BM25, and Hybrid evaluation.
+- Recalculate fair Recall@5 and Recall@10 results after correcting the evaluation policy.
+- Implement Precision@K and MRR.
+- Complete failure analysis in `src/evaluation/failure_analysis.py`.
+- Investigate poor retrieval queries and ranking errors.
+- Explore retrieval improvements after establishing a fair baseline.
+- Strengthen null and schema validation for source documents.
+
+The current baseline table should not be presented as the final comparative benchmark until the ranking fairness issue is resolved and the scores have been recalculated.
+
+## Phase 2 – Roadmap
+
+Phase 2 extends the current retrieval system toward an evaluated, grounded RAG application. The stages below are planned work; they are not claims about features already implemented.
+
+### Step 6 – Strengthen retrieval evaluation
+
+- Fix document-level ranking consistency across Vector, BM25, and Hybrid evaluation.
+- Recalculate fair Recall@5 and Recall@10 results.
+- Implement Precision@K and MRR.
+- Perform retrieval failure analysis and investigate poor queries and ranking errors.
+
+### Step 7 – Build the RAG generation pipeline
+
+- Process user queries through hybrid retrieval.
+- Retrieve and assemble context from ranked passages.
+- Construct prompts and integrate an LLM.
+- Generate answers grounded in retrieved documents.
+- Attribute sources and provide citations.
+
+### Step 8 – Context engineering
+
+- Select and order context passages.
+- Manage the available token budget.
+- Handle duplicate and irrelevant chunks.
+- Apply context compression where appropriate.
+
+### Step 9 – RAG evaluation
+
+- Evaluate faithfulness and answer relevancy.
+- Evaluate context precision and context recall.
+- Compare generated answers with their source documents.
+
+### Step 10 – Production engineering
+
+- Integrate the pipeline with FastAPI and define request/response schemas.
+- Support streaming responses.
+- Add logging, observability, and error handling.
+- Optimize performance.
+
+### Step 11 – Advanced RAG
+
+- Explore query rewriting and query expansion.
+- Add Cross-Encoder reranking.
+- Add metadata filtering and multi-query retrieval.
+- Optimize retrieval based on evaluation results.
