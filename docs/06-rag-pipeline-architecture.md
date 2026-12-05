@@ -1,6 +1,6 @@
 # 06 — RAG pipeline architecture
 
-The implemented RAG path starts at `src/rag/rag_pipeline.py:RAGPipeline`. It accepts optional `retriever` and `llm` objects for dependency injection, plus `top_k=5` and `max_context_chars=12000`. Missing dependencies are constructed as `HybridRetriever()` and `GroqLLM()`. This makes orchestration testable with mocks, as shown in `tests/test_rag_pipeline.py`.
+The implemented RAG path starts at `src/rag/rag_pipeline.py:RAGPipeline`. It accepts optional `retriever` and `llm` objects for dependency injection, plus `top_k=5` and `max_context_tokens=4000`. Missing dependencies are constructed as `HybridRetriever()` and `GroqLLM()`. This makes orchestration testable with mocks, as shown in `tests/test_rag_pipeline.py`.
 
 ## Components and contracts
 
@@ -8,7 +8,7 @@ The implemented RAG path starts at `src/rag/rag_pipeline.py:RAGPipeline`. It acc
 | --- | --- | --- |
 | `process_query(query)` | string → normalized string | Type check, trim and collapse whitespace; reject empty query. `src/rag/query_processor.py` |
 | `HybridRetriever.retrieve(query, top_k)` | query → ranked document dictionaries | Vector + BM25 candidate retrieval, RRF, parent deduplication. `src/rag/retriever.py` |
-| `assemble_context(retrieved_chunks, max_context_chars)` | list of records → `{"context": str, "sources": list}` | Formats source-labelled passages within character budget. `src/rag/context_builder.py` |
+| `assemble_context(retrieved_chunks, max_context_tokens)` | list of records → `{"context": str, "sources": list, "token_count": int}` | Formats source-labelled passages within a token budget. `src/rag/context_builder.py` |
 | `build_rag_prompt(query, context)` | strings → `{"system_prompt": str, "user_prompt": str}` | Adds context delimiters, user question, grounding and citation instructions. `src/rag/prompt_builder.py` |
 | `GroqLLM.generate(system_prompt, user_prompt)` | prompts → answer string | Calls Groq chat completions at temperature 0.2. `src/rag/llm_client.py` |
 | `RAGPipeline.ask(query)` | query → response dictionary | Orchestrates processing, retrieval, context, generation, and response. `src/rag/rag_pipeline.py` |

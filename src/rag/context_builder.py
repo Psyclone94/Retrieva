@@ -1,18 +1,24 @@
 
+from src.rag.token_manager import TokenManager
+
+
 def assemble_context(
     retrieved_chunks: list[dict],
-    max_context_chars: int = 12000
+    max_context_tokens: int = 4000,
+    token_manager: TokenManager | None = None
 ) -> dict:
     """
-    Assemble retrieved chunks into LLM-ready context.
+    Assemble retrieved chunks into LLM-ready context
+    while respecting a token budget.
     """
 
-    if max_context_chars <= 0:
-        raise ValueError("max_context_chars must be greater than zero")
+    if max_context_tokens <= 0:
+        raise ValueError("max_context_tokens must be greater than zero")
+
+    manager = token_manager or TokenManager()
 
     context_parts = []
     sources = []
-    current_length = 0
     separator = "\n\n"
 
     for chunk in retrieved_chunks:
@@ -31,21 +37,16 @@ def assemble_context(
             f"Content:\n"
         )
 
-        available_chars = (
-            max_context_chars
-            - current_length
-            - len(separator)
-            - len(source_header)
-        )
-
-        if available_chars <= 0:
-            break
-
-        # Do not split a passage across the context boundary.
-        if len(text) > available_chars:
-            break
-
         formatted_source = source_header + text
+
+        candidate_parts = context_parts + [formatted_source]
+        candidate_context = separator.join(candidate_parts)
+
+        # Count tokens for the complete context, including headers.
+        token_count = manager.count_tokens(candidate_context)
+
+        if token_count > max_context_tokens:
+            break
 
         context_parts.append(formatted_source)
 
@@ -56,9 +57,10 @@ def assemble_context(
             "chunk_id": chunk["chunk_id"]
         })
 
-        current_length += len(separator) + len(formatted_source)
-
     return {
         "context": separator.join(context_parts),
-        "sources": sources
+        "sources": sources,
+        "token_count": manager.count_tokens(
+            separator.join(context_parts)
+        )
     }

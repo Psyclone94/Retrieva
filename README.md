@@ -52,7 +52,7 @@ The project dataset figures are **5,183 corpus documents**, **1,109 queries**, a
 
 `src/embeddings/embedding_model.py` loads `sentence-transformers/all-MiniLM-L6-v2`. Sentence Transformers encodes text locally into dense numeric vectors; this model produces **384-dimensional** embeddings. A dimension is one numeric coordinate in the vector representation. Similar meanings can map to nearby vectors even when their wording differs, so semantic retrieval can find relevant passages without requiring exact keyword overlap.
 
-The vector-search runner encodes chunk text with `normalize_embeddings=True` and saves the resulting matrix as `data/processed/embeddings.npy`. If that file exists, `src/run_vector_search.py` loads it instead of regenerating embeddings, then validates that it is a two-dimensional matrix of shape `(number_of_chunks, 384)`. The reusable `generate_embeddings()` helper does not itself request normalization; the executable search and evaluation paths explicitly request normalized embeddings for both corpus chunks and queries.
+The vector-search runner encodes chunk text with `normalize_embeddings=True` and saves the resulting matrix as `data/processed/embeddings.npy`. If that file exists, `src/search_runners/run_vector_search.py` loads it instead of regenerating embeddings, then validates that it is a two-dimensional matrix of shape `(number_of_chunks, 384)`. The reusable `generate_embeddings()` helper does not itself request normalization; the executable search and evaluation paths explicitly request normalized embeddings for both corpus chunks and queries.
 
 `src/retrieval/vector_search.py` ranks chunks by NumPy dot product. With L2-normalized vectors, dot product equals cosine similarity. Results include both `chunk_id` and parent `document_id`, allowing passage results to be traced and later grouped by source document. The same module includes a manual cosine similarity implementation that checks for a zero-vector denominator.
 
@@ -72,7 +72,7 @@ RRF_score(d) = Σ 1 / (k + rank(d))
 
 The configured RRF constant is **k = 60**; ranks begin at 1. RRF uses rank positions rather than adding incomparable raw vector and BM25 scores. The implementation fuses items by `chunk_id` and accumulates scores for chunks appearing in multiple lists. It can optionally deduplicate by parent `document_id` while traversing fused results. This document-level deduplication is a presentation/ranking policy applied after fusion; it does not change the RRF formula or the per-chunk score calculation.
 
-Hybrid retrieval can combine semantic matches found by vectors with exact lexical matches found by BM25. `src/run_hybrid_search.py` retrieves candidate chunks from both methods, fuses them, deduplicates parent documents, and prints the first five hybrid results.
+Hybrid retrieval can combine semantic matches found by vectors with exact lexical matches found by BM25. `src/search_runners/run_hybrid_search.py` retrieves candidate chunks from both methods, fuses them, deduplicates parent documents, and prints the first five hybrid results.
 
 ### Step 5 – Retrieval evaluation
 
@@ -153,9 +153,10 @@ The inspection step reads the raw corpus, queries, and qrels. Ingestion loads co
 │   │   ├── hybrid_search.py
 │   │   └── vector_search.py
 │   ├── main.py
-│   ├── run_bm25_search.py
-│   ├── run_hybrid_search.py
-│   └── run_vector_search.py
+│   ├── search_runners/
+│   │   ├── run_bm25_search.py
+│   │   ├── run_hybrid_search.py
+│   │   └── run_vector_search.py
 ├── tests/
 │   ├── temporary.py
 │   ├── test_chunks.py
@@ -180,13 +181,13 @@ python -m src.ingestion.inspect_dataset
 python -m src.main
 
 # Generate embeddings if missing, then run a vector search
-python -m src.run_vector_search
+python -m src.search_runners.run_vector_search
 
 # Build and run BM25 search
-python -m src.run_bm25_search
+python -m src.search_runners.run_bm25_search
 
 # Run vector + BM25 fusion
-python -m src.run_hybrid_search
+python -m src.search_runners.run_hybrid_search
 
 # Inspect one judged query and its relevant documents
 python -m src.evaluation.inspect_qrels

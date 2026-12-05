@@ -1,572 +1,197 @@
-# RETRIEVA -- Semantic & Hybrid Search Engine
+# RETRIEVA — Semantic Search, Hybrid Retrieval, and RAG
 
-RETRIEVA is a learning and portfolio project that builds a search system
-for scientific documents and extends it toward a Retrieval-Augmented
-Generation (RAG) application. It ingests and chunks the BEIR SciFact
-corpus, supports dense vector retrieval and BM25 lexical retrieval,
-combines ranked results with Reciprocal Rank Fusion (RRF), and evaluates
-retrieval against relevance judgments (qrels).
+This is the project's current end-to-end implementation guide and roadmap. Use it as the primary project overview; the focused documents in [`docs/`](docs/README.md) provide deeper details for each subsystem.
 
-The retrieval baseline now includes consistent document-level ranking
-across Vector, BM25, and Hybrid methods, with Recall@K, Precision@K, and
-MRR@K metrics. Retrieval failure analysis has also been run to identify
-queries where all retrieval methods failed.
+RETRIEVA is a Python learning and portfolio project that turns the BEIR SciFact corpus into searchable passages, combines dense semantic retrieval with BM25 lexical retrieval, evaluates rankings against SciFact qrels, and generates source-grounded answers through a Groq LLM integration.
 
-## Project progress
+The full architecture and development walkthrough is in the [documentation index](docs/README.md). Start with the [project overview](docs/01-project-overview.md), then follow ingestion, vector search, hybrid retrieval, [evaluation](docs/05-retrieval-evaluation.md), and the [RAG pipeline](docs/06-rag-pipeline-architecture.md).
 
-  -----------------------------------------------------------------------
-  Step                    Status                  Scope
-  ----------------------- ----------------------- -----------------------
-  Step 1: ingestion and   Implemented             Inspect and load
-  preprocessing                                   SciFact data, validate
-                                                  and normalize
-                                                  documents, chunk,
-                                                  persist as JSONL, and
-                                                  reload chunks.
+## Current status
 
-  Step 2: embeddings and  Implemented             Generate and persist
-  vector search                                   normalized
-                                                  384-dimensional
-                                                  embeddings, reuse
-                                                  stored embeddings, and
-                                                  retrieve ranked chunks
-                                                  by vector similarity.
+| Capability | Status | Implementation |
+| --- | --- | --- |
+| Inspect and ingest SciFact corpus | Implemented | `src/ingestion/`, `src/main.py` |
+| Validate/normalize records, recursively chunk, persist JSONL | Implemented | `document_loader.py`, `chunker.py`, `storage.py` |
+| Generate normalized 384-dimensional embeddings and run exact vector search | Implemented | `src/embeddings/`, `src/retrieval/vector_search.py` |
+| BM25 lexical retrieval and RRF hybrid search | Implemented | `src/retrieval/bm25_search.py`, `hybrid_search.py` |
+| Recall@K, Precision@K, MRR@K evaluation and failure reports | Implemented | `src/evaluation/` |
+| Query processing, context assembly, citation mapping, prompt building, Groq calls, orchestration | Implemented | `src/rag/` |
+| Context selection, exact-text deduplication, ordering, and token counting helpers | Implemented as standalone utilities; not yet wired into `RAGPipeline` | `src/rag/context_selector.py`, `context_deduplicator.py`, `context_order.py`, `token_manager.py` |
+| Interactive terminal RAG application | Implemented | `src/rag/run_rag.py` |
+| HTTP API, web interface, hosted vector database, generated-answer quality evaluation | Planned / not present | — |
 
-  Step 3: BM25 keyword    Implemented             Tokenize chunk text and
-  retrieval                                       rank chunks with
-                                                  BM25Okapi.
+## Dataset and artifacts
 
-  Step 4: hybrid          Implemented             Fuse vector and BM25
-  retrieval                                       rankings with RRF, with
-                                                  optional
-                                                  parent-document
-                                                  deduplication.
+The local BEIR SciFact dataset files are:
 
-  Step 5: retrieval       Implemented             Evaluate judged queries
-  evaluation                                      with consistent
-                                                  document-level ranking
-                                                  using Recall@K,
-                                                  Precision@K, and MRR@K.
+| Data | Path | Purpose |
+| --- | --- | --- |
+| Corpus | `data/raw/corpus/corpus-00000-of-00001.parquet` | Documents with `_id`, title, and text |
+| Queries | `data/raw/queries/queries-00000-of-00001.parquet` | Query IDs and query text |
+| Qrels | `data/raw/qrels/test.tsv` | `query-id`, `corpus-id`, and relevance `score` |
+| Processed chunks | `data/processed/chunks.jsonl` | One passage record per JSONL line |
+| Processed embeddings | `data/processed/embeddings.npy` | Embedding matrix aligned by row with chunk records |
 
-  Step 6: retrieval       Initial analysis        Identify queries where
-  failure analysis        implemented             all methods fail,
-                                                  inspect qrels
-                                                  documents, and prepare
-                                                  a separate manual
-                                                  relevance-audit
-                                                  dataset. Full manual
-                                                  validation is not
-                                                  complete.
+Repository figures: **5,183 corpus documents**, **1,109 queries**, **339 qrels judgments across 300 judged query IDs**, and **10,302 chunks**. Queries absent from qrels are unjudged; they must not be treated as known irrelevant.
 
-  Step 7: RAG generation  Planned / next          Retrieve context,
-  pipeline                                        construct prompts,
-                                                  integrate an LLM,
-                                                  generate grounded
-                                                  answers, and cite
-                                                  sources.
-  -----------------------------------------------------------------------
+## Architecture at a glance
 
-## Technology and installation
-
-The project uses Python, Pandas and PyArrow for Parquet data, NumPy,
-LangChain Text Splitters, Sentence Transformers, `rank-bm25` /
-BM25Okapi, and pytest.
-
-Install the declared package and the project dependencies with:
-
-``` bash
-python -m pip install -r requirements.txt pandas pyarrow numpy langchain-text-splitters sentence-transformers rank-bm25 pytest
+```mermaid
+flowchart TD
+    A[SciFact corpus] --> B[Load, validate, normalize]
+    B --> C[Recursive chunking<br/>1000 characters / 150 overlap]
+    C --> D[chunks.jsonl]
+    D --> E[Sentence Transformers<br/>all-MiniLM-L6-v2]
+    E --> F[Normalized 384D vectors]
+    D --> G[BM25Okapi index]
+    U[User query] --> Q[Query processing]
+    Q --> V[Vector search]
+    Q --> L[BM25 search]
+    F --> V
+    G --> L
+    V --> R[RRF fusion<br/>k = 60]
+    L --> R
+    R --> K[Top-K unique documents]
+    K --> C2[Context and source labels]
+    C2 --> P[Grounded prompt]
+    P --> M[Groq LLM]
+    M --> O[Answer + source metadata]
+    X[Judged queries + qrels] --> EV[Retrieval evaluation]
+    V --> EV
+    L --> EV
+    EV --> MET[Recall@K / Precision@K / MRR@K]
 ```
 
-Run commands from the repository root. The embedding model is loaded
-locally through Sentence Transformers. The first run may download the
-model.
+For readable standalone diagrams, see [system architecture](docs/diagrams/01-system-architecture.md), [ingestion](docs/diagrams/02-ingestion-flow.md), [retrieval](docs/diagrams/03-retrieval-flow.md), [evaluation](docs/diagrams/04-evaluation-flow.md), and the [RAG sequence](docs/diagrams/05-rag-sequence-diagram.md).
 
-## Dataset
+## Ingestion and chunking
 
-The local dataset is BEIR SciFact:
+`src/ingestion/inspect_dataset.py` prints sample rows, schemas, counts, word-count statistics, and long documents. `src/ingestion/document_loader.py:load_documents()` reads the corpus Parquet file and creates records with `document_id`, `title`, `text`, and `metadata` (`{"source": "scifact"}`). `validate_documents()` filters empty IDs/text and duplicate IDs, and collapses whitespace runs.
 
-  ---------------------------------------------------------------------------------------------------
-  Data                    Path                                                Meaning
-  ----------------------- --------------------------------------------------- -----------------------
-  Corpus                  `data/raw/corpus/corpus-00000-of-00001.parquet`     Searchable documents
-                                                                              with `_id`, title, and
-                                                                              text.
+`src/ingestion/chunker.py:chunk_documents()` uses LangChain `RecursiveCharacterTextSplitter` with `chunk_size=1000`, `chunk_overlap=150`, and separators `\n\n`, `\n`, `. `, space, and the empty string. These limits are characters, not tokens. Each chunk has ID `<document_id>_chunk_<zero-based-index>` and carries its parent ID, title, text, and metadata. `src/ingestion/storage.py` writes and reads UTF-8 JSON Lines at `data/processed/chunks.jsonl`; `src/main.py` runs the complete ingestion and reload verification.
 
-  Queries                 `data/raw/queries/queries-00000-of-00001.parquet`   Query IDs and query
-                                                                              text.
+## Embeddings and vector search
 
-  Qrels                   `data/raw/qrels/test.tsv`                           Judgments linking query
-                                                                              IDs to corpus document
-                                                                              IDs and relevance
-                                                                              scores.
-  ---------------------------------------------------------------------------------------------------
+`src/embeddings/embedding_model.py` loads `sentence-transformers/all-MiniLM-L6-v2`, which returns 384-dimensional vectors. The vector-search runner encodes chunk and query text with `normalize_embeddings=True`, saves vectors to `data/processed/embeddings.npy`, and checks the matrix shape against `(number_of_chunks, 384)`. It reuses an existing embedding file; if chunks are reordered or changed, regenerate the file so embedding rows still correspond to chunk rows.
 
-Dataset figures:
+`src/retrieval/vector_search.py:top_k_search()` uses a NumPy matrix-vector dot product and descending sort to return exact top-K chunk records with IDs, text, title, and score. With L2-normalized vectors, dot product equals cosine similarity. This is a full in-memory search rather than an approximate-nearest-neighbor index.
 
--   **5,183 corpus documents**
--   **1,109 queries**
--   **339 qrels rows / relevance judgments**
--   **300 unique judged query IDs**
--   **10,302 generated chunks**
+## BM25 and hybrid retrieval
 
-The corpus contains the documents to search. Queries are the search
-inputs. Qrels (query relevance judgments) identify known relevant corpus
-documents for a query. Qrels use `query-id`, `corpus-id`, and `score`
-columns.
+`src/retrieval/bm25_search.py:tokenize()` lowercases and extracts tokens with `\b\w+\b`. `build_bm25_index()` creates a `BM25Okapi` index over chunk text; `bm25_search()` ranks chunks using lexical evidence. BM25 is useful for matching exact terms, while vector search can connect related wording with less lexical overlap.
 
-Only queries with relevance judgments are included in retrieval
-evaluation. Queries absent from qrels are unjudged, not
-known-irrelevant.
+`src/retrieval/hybrid_search.py:reciprocal_rank_fusion()` combines ranked results by `chunk_id` using rank contributions:
 
-## Implemented steps
-
-### Step 1 -- Data ingestion and preprocessing
-
-`src/ingestion/inspect_dataset.py` inspects the corpus and query Parquet
-files and qrels TSV. It prints sample rows, columns, counts, corpus
-word-count statistics, and the longest documents.
-
-`src/ingestion/document_loader.py` loads corpus records from Parquet and
-builds records with `document_id`, `title`, `text`, and `metadata`.
-Validation removes records with empty IDs or text and duplicate document
-IDs. Whitespace runs in titles and text are collapsed to a single space.
-
-`src/ingestion/chunker.py` uses `RecursiveCharacterTextSplitter` with a
-**1,000-character chunk size** and **150-character overlap**. It tries
-paragraph breaks, line breaks, sentence-like separators, spaces, and
-then individual characters. Each chunk has a zero-based ID of the form
-`<document_id>_chunk_<index>` and retains its parent `document_id`,
-title, and metadata.
-
-`src/ingestion/storage.py` writes chunks as UTF-8 JSON Lines to
-`data/processed/chunks.jsonl` and reads them back. `src/main.py` runs
-loading, validation, chunking, persistence, and reloads a sample to
-verify persistence.
-
-### Step 2 -- Embeddings and vector search
-
-`src/embeddings/embedding_model.py` loads
-`sentence-transformers/all-MiniLM-L6-v2`. This local Sentence
-Transformers model produces **384-dimensional** dense embeddings.
-
-The vector-search pipeline encodes chunk text with
-`normalize_embeddings=True` and saves the matrix as
-`data/processed/embeddings.npy`. If the file exists, it is loaded rather
-than regenerated. The expected matrix shape is
-`(number_of_chunks, 384)`.
-
-`src/retrieval/vector_search.py` ranks chunks using NumPy dot product.
-Since the corpus and query embeddings are L2-normalized, dot product is
-equivalent to cosine similarity. Results retain both `chunk_id` and
-parent `document_id`, so passages can be traced to their source
-documents.
-
-### Step 3 -- BM25 keyword retrieval
-
-`src/retrieval/bm25_search.py` tokenizes text using lowercase conversion
-and the regular expression `\b\w+\b`, builds a `BM25Okapi` index over
-chunk text, and returns ranked chunks with their IDs, text, and scores.
-
-BM25 is a lexical retrieval method. It scores query terms using term
-frequency, inverse document frequency, and document-length
-normalization. It can perform well when query and document wording
-overlaps, but may miss relevant passages when they use different terms
-or synonyms.
-
-### Step 4 -- Hybrid retrieval with Reciprocal Rank Fusion
-
-`src/retrieval/hybrid_search.py` combines Vector and BM25 ranked lists
-using Reciprocal Rank Fusion.
-
-``` text
+```text
 RRF_score(d) = Σ 1 / (k + rank(d))
 ```
 
-The configured RRF constant is **k = 60**, and ranks begin at 1. RRF
-uses rank positions instead of adding raw vector and BM25 scores, which
-are on different scales.
+The configured RRF constant is `k=60`, and ranks start at 1. RRF avoids combining raw scores from unlike scales. Parent-document deduplication is optional in this helper. `src/rag/retriever.py:HybridRetriever` retrieves vector and BM25 candidates, fuses them, deduplicates parent documents, and returns the requested number of unique sources. Its default candidate pool is 20 per method, bounded by corpus size and requested top-K.
 
-The implementation fuses results by `chunk_id` and accumulates
-contributions for chunks appearing in multiple result lists.
-Parent-document deduplication is applied as a separate
-ranking/result-list policy; it does not change the RRF formula.
+## Evaluation and recorded baseline
 
-### Step 5 -- Retrieval evaluation
+`src/evaluation/evaluate_retrieval.py` normalizes query and document IDs to strings, evaluates only queries present in qrels, and maps retrieved chunks to parent document IDs. For each method it retrieves the full chunk candidate ranking, then `src/evaluation/metrics.py:deduplicate_documents()` keeps the highest-scoring chunk per parent document and ranks unique documents. Vector/BM25 use `score`; Hybrid uses `rrf_score`. Metrics are calculated at document cutoffs and macro-averaged over judged queries.
 
-`src/evaluation/evaluate_retrieval.py` reads qrels and query Parquet
-data. Query IDs are normalized to strings before joining because the
-qrels TSV and query Parquet data use different source types.
+| Metric | Definition |
+| --- | --- |
+| Recall@K | Relevant documents in top K / total relevant documents |
+| Precision@K | Relevant documents in top K / K |
+| MRR@K | Mean of `1 / rank` for the first relevant document within K (zero when none is found) |
 
-Retrieval returns chunks, while qrels identify corpus documents.
-Therefore, each retrieved chunk is mapped to its parent `document_id`
-before comparison with qrels.
+The following corrected results are recorded in this README’s prior evaluation report and use the consistent document-level policy above. They are recorded project baselines, not a new run performed while updating this file.
 
-#### Document-level ranking policy
+| Method | Recall@5 | Precision@5 | MRR@5 | Recall@10 | Precision@10 | MRR@10 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Vector | 0.7357 | 0.1613 | 0.5948 | 0.7973 | 0.0903 | 0.6022 |
+| BM25 | 0.6964 | 0.1493 | 0.5913 | 0.7465 | 0.0813 | 0.5991 |
+| Hybrid | 0.7337 | 0.1600 | 0.6360 | 0.7907 | 0.0887 | 0.6425 |
 
-For a fair comparison, all three retrieval methods use the same
-evaluation policy:
+Vector has the highest reported recall and precision values; Hybrid has the highest MRR values, indicating an earlier first relevant result on average. These conclusions are specific to this dataset, configuration, and aggregation policy. Retrieval metrics do not measure generated-answer faithfulness.
 
-1.  Retrieve the full candidate ranking from each retrieval method.
-2.  For Hybrid, fuse the Vector and BM25 candidate rankings using RRF.
-3.  Deduplicate chunks by parent `document_id`, retaining the
-    highest-scoring chunk for each document.
-4.  Rank the unique documents by the corresponding method score.
-5.  Calculate metrics at the same document-level cutoff.
+`src/evaluation/failure_analysis.py` writes per-query ranking and failure details to `reports/retrieval_failure_analysis.csv`. The repository README records 35 complete-failure cases. `src/evaluation/create_manual_audit.py` prepares a separate human-review dataset at `reports/manual_relevance_audit.csv`, recorded as 15 rows across 14 candidate query IDs. Query ID `13` is described in the previous project report as a manually confirmed qrels mismatch; other candidates remain unverified. The original SciFact qrels are not modified. Failure counts and suspected label issues are limited by qrels coverage and require careful interpretation.
 
-For Vector and BM25, the chunk similarity or BM25 score is used when
-retaining the best chunk. For Hybrid, the RRF score is used.
+### Manual relevance checking (next evaluation activity)
 
-This is a max-chunk-score document aggregation policy. Other aggregation
-policies are possible, but a consistent policy is essential when
-comparing methods.
+The relevance check is a human review of candidate query/document judgments, not an automatic retrieval metric. The review queue is [`reports/manual_relevance_audit.csv`](reports/manual_relevance_audit.csv); it was prepared by `python -m src.evaluation.create_manual_audit` from the failure report and SciFact corpus. It contains the query, the original qrels document and its text, the reason it was flagged, and fields for review status, verified relevant document IDs, and reviewer notes.
 
-#### Metrics implemented
+For each candidate, read the claim/query and the full original document, then decide whether that document provides evidence that supports or refutes the claim (relevant), or does not address the claim (not relevant). Record the decision and rationale in the audit fields. If identifying the correct evidence requires another document, record its corpus document ID in `verified_relevant_document_ids` and explain the evidence in `review_notes`. Do not treat retrieval failure alone as proof of a bad qrels label, and do not edit `data/raw/qrels/test.tsv` during review. After reviewing the queue, summarize confirmed label issues separately and only then decide whether to create a corrected judgment set for a new evaluation run. The CSV is currently a candidate queue; its existence does not mean every row has been reviewed.
 
-**Recall@K**
+## RAG pipeline
 
-``` text
-Recall@K = Relevant documents retrieved in top K / Total relevant documents
+The end-to-end implementation is in `src/rag/`:
+
+1. `process_query()` validates the query and collapses whitespace.
+2. `HybridRetriever.retrieve()` performs vector and BM25 search, RRF fusion, and parent deduplication.
+3. `assemble_context()` formats ranked passages within `max_context_tokens` and assigns source IDs `[S1]`, `[S2]`, and so on. It returns the assembled context, source metadata, and `token_count`.
+4. `build_rag_prompt()` creates system and user prompts instructing the model to answer from supplied context and cite sources.
+5. `GroqLLM.generate()` calls the Groq chat completions API with temperature `0.2`.
+6. `RAGPipeline.ask()` returns `query`, `answer`, `sources`, and `status`.
+
+`RAGPipeline` accepts optional `retriever` and `llm` instances for dependency injection. If context is empty, it returns status `no_context`, a fixed no-information answer, and no sources without calling the LLM. Otherwise it returns status `success` with the generated answer and source metadata. `src/rag/run_rag.py` provides an interactive terminal loop.
+
+`GroqLLM` reads `GROQ_API_KEY` and `GROQ_MODEL` after calling `load_dotenv()`. Both variables are required; the model name is configured through the environment rather than hard-coded. Store credentials in `.env` for local development; `.gitignore` excludes `.env` from Git. Never commit API keys.
+
+### Context utilities and current integration boundary
+
+The repository also contains reusable context helpers: `select_context()` filters hybrid results by `rrf_score` and a maximum chunk count; `deduplicate_context()` removes repeated text while preserving order; `order_context()` supports relevance and reverse-relevance ordering; and `TokenManager` counts tokens. These helpers have unit tests, but `RAGPipeline.ask()` currently passes retrieved results directly to `assemble_context()`. The builder enforces the configured token budget and returns `token_count`; the selection, deduplication, and ordering helpers are not currently part of the live RAG request path. The budget applies to assembled context text, including source headers, rather than the complete prompt or the model's combined input/output allowance.
+
+## Installation and running
+
+Run commands from the repository root because data and artifact paths are relative. `requirements.txt` declares `rank-bm25`, `groq`, and `python-dotenv`; the source also imports the dependencies listed below, so install them explicitly in the same environment:
+
+```bash
+python -m pip install -r requirements.txt pandas pyarrow numpy langchain-text-splitters sentence-transformers pytest
 ```
 
-Recall measures the fraction of known relevant documents retrieved
-within the first K results.
+The Sentence Transformers model is loaded locally and may be downloaded on first use. For RAG, configure `GROQ_API_KEY` and `GROQ_MODEL` in the environment or a local `.env` file.
 
-**Precision@K**
-
-``` text
-Precision@K = Relevant documents retrieved in top K / K
-```
-
-Precision measures the fraction of the first K results that are
-relevant.
-
-**MRR@K (Mean Reciprocal Rank)**
-
-For each query, reciprocal rank is `1 / rank` of the first relevant
-result within K. If no relevant result appears within K, the reciprocal
-rank is zero. MRR@K is the mean reciprocal rank across evaluated
-queries.
-
-The reported metrics are macro averages: calculate the metric per judged
-query, then average across the evaluated queries.
-
-#### Corrected evaluation results
-
-The following results use the consistent document-level ranking policy
-described above.
-
-  -------------------------------------------------------------------------------------
-  Retrieval     Recall@5   Precision@5      MRR@5   Recall@10   Precision@10     MRR@10
-  method                                                                     
-  ----------- ---------- ------------- ---------- ----------- -------------- ----------
-  Vector          0.7357        0.1613     0.5948      0.7973         0.0903     0.6022
-
-  BM25            0.6964        0.1493     0.5913      0.7465         0.0813     0.5991
-
-  Hybrid          0.7337        0.1600     0.6360      0.7907         0.0887     0.6425
-  -------------------------------------------------------------------------------------
-
-#### Initial interpretation
-
--   **Vector** has the highest Recall@5, Recall@10, Precision@5, and
-    Precision@10 in this run.
--   **Hybrid** has the highest MRR@5 and MRR@10, meaning its first
-    relevant result tends to appear earlier in the ranked list.
--   **BM25** trails the other methods on these reported metrics in the
-    current configuration.
--   There is no universal winner. Results depend on the dataset,
-    chunking, embedding model, retrieval configuration, and document
-    aggregation policy.
--   Precision@10 is lower than Precision@5 because the denominator
-    increases from 5 to 10 while the number of relevant documents per
-    query is small.
-
-These are project baseline results, not universal performance claims.
-
-### Step 6 -- Retrieval failure analysis
-
-The project includes retrieval failure analysis to investigate queries
-for which Vector, BM25, and Hybrid all fail to retrieve any
-qrels-relevant document in the evaluated top results.
-
-The analysis produced a report containing **35 complete-failure query
-cases**. For each case, the report records the query, qrels-relevant
-document details, and the top retrieved document IDs from the retrieval
-methods.
-
-A separate manual audit dataset was also prepared at:
-
-``` text
-reports/manual_relevance_audit.csv
-```
-
-It contains **15 audit rows for 14 candidate query IDs**. One query has
-two qrels-relevant documents, which is why the row count is higher than
-the number of query IDs.
-
-The audit is intended to distinguish between:
-
--   **Ground-truth mismatch:** the qrels-labelled document does not
-    appear relevant to the query.
--   **Retrieval failure:** the qrels judgement appears valid, but the
-    retrieval methods fail to rank a relevant document.
--   **Uncertain / requires further review:** the available evidence is
-    insufficient to make a confident classification.
-
-One case has been manually confirmed as an incorrect relevance
-judgement: query ID `13`. Its claim concerns perinatal mortality and low
-birth weight, while its qrels document concerns childhood underweight
-prevalence and does not support the claim.
-
-The remaining suspected mismatches have **not** been individually
-validated. The audit is therefore incomplete and must not be presented
-as a fully verified relabelling of SciFact qrels.
-
-**Important:** Original BEIR qrels are preserved. Manual audit decisions
-are kept separately; do not silently modify the source qrels or treat
-unreviewed cases as confirmed mismatches. Also, a qrels mismatch does
-not prove that every unjudged retrieved document is relevant.
-
-## Architecture and data flow
-
-``` mermaid
-flowchart TD
-    A[SciFact Dataset] --> B[Dataset Inspection]
-    B --> C[Document Loading]
-    C --> D[Validation and Normalization]
-    D --> E[Recursive Chunking]
-    E --> F[JSONL Persistence]
-    F --> G[Chunk Loading]
-    G --> H[Embedding Generation]
-    H --> I[Vector Search]
-    G --> J[BM25 Index]
-    J --> K[BM25 Search]
-    I --> L[Reciprocal Rank Fusion]
-    K --> L
-    L --> M[Hybrid Results]
-    N[Queries] --> O[Retrieval Evaluation]
-    P[Qrels] --> O
-    M --> O
-    I --> O
-    K --> O
-    O --> Q[Recall / Precision / MRR]
-    O --> R[Failure Analysis]
-```
-
-## Project structure
-
-``` text
-Retrieva/
-├── data/
-│   ├── processed/
-│   │   ├── chunks.jsonl
-│   │   └── embeddings.npy
-│   └── raw/
-│       ├── corpus/corpus-00000-of-00001.parquet
-│       ├── queries/queries-00000-of-00001.parquet
-│       └── qrels/test.tsv
-├── reports/
-│   ├── complete_failure_audit.md
-│   └── manual_relevance_audit.csv
-├── src/
-│   ├── embeddings/
-│   │   ├── embedding_model.py
-│   │   └── embedding_store.py
-│   ├── evaluation/
-│   │   ├── evaluate_retrieval.py
-│   │   ├── failure_analysis.py
-│   │   ├── metrics.py
-│   │   ├── inspect_qrels.py
-│   │   └── create_manual_audit.py
-│   ├── ingestion/
-│   │   ├── chunker.py
-│   │   ├── document_loader.py
-│   │   ├── inspect_dataset.py
-│   │   └── storage.py
-│   ├── retrieval/
-│   │   ├── bm25_search.py
-│   │   ├── hybrid_search.py
-│   │   └── vector_search.py
-│   ├── main.py
-│   ├── run_bm25_search.py
-│   ├── run_hybrid_search.py
-│   └── run_vector_search.py
-├── tests/
-│   ├── test_chunks.py
-│   ├── test_embeddings.py
-│   ├── test_metrics.py
-│   └── test_vector_search.py
-├── pytest.ini
-├── requirements.txt
-└── README.md
-```
-
-The structure above lists the main project files and report artifacts
-discussed during development. If your local repository has additional
-files or different names, keep the actual repository tree as the source
-of truth.
-
-## Running the project
-
-Run commands from the repository root.
-
-``` bash
-# Inspect raw dataset structure and counts
+```bash
+# Inspect raw corpus, queries, and qrels
 python -m src.ingestion.inspect_dataset
 
-# Ingest, validate, chunk, persist, and reload corpus passages
+# Ingest and persist chunks
 python -m src.main
 
-# Generate embeddings if missing, then run a vector search
-python -m src.run_vector_search
+# Generate embeddings if needed and try vector search
+python -m src.search_runners.run_vector_search
 
-# Build and run BM25 search
-python -m src.run_bm25_search
+# Try BM25 and hybrid retrieval
+python -m src.search_runners.run_bm25_search
+python -m src.search_runners.run_hybrid_search
 
-# Run Vector + BM25 fusion
-python -m src.run_hybrid_search
-
-# Inspect one judged query and its relevant documents
-python -m src.evaluation.inspect_qrels
-
-# Evaluate Recall, Precision, and MRR
+# Evaluate retrieval and write the failure-analysis report
 python -m src.evaluation.evaluate_retrieval
 
-# Run tests
-python -m pytest
+# Run the interactive RAG terminal application
+python -m src.rag.run_rag
 ```
 
-`pytest.ini` configures the project root on the Python path and sets
-`tests` as the test directory. Some tests depend on processed artifacts
-being present.
+## Tests and limitations
 
-## Python concepts used
+The test suite includes unit checks for chunk artifacts, cosine similarity, embedding experiment code, retrieval metrics, query processing, hybrid retriever wiring, context assembly, prompt building, and RAG orchestration. Some tests require generated data artifacts. `tests/test_embeddings.py` contains top-level executable experiment code rather than pytest assertion functions and may load the embedding model during discovery.
 
-  -----------------------------------------------------------------------
-  Concept                             Explanation
-  ----------------------------------- -----------------------------------
-  Pandas DataFrame                    Table-like data structure;
-                                      comparable to a database result
-                                      set.
+Current limitations include:
 
-  Dictionaries and lists              Key/value records and ordered
-                                      collections, similar to Java `Map`
-                                      and `ArrayList`.
+- SciFact qrels are incomplete; unjudged documents are not necessarily irrelevant.
+- Evaluation is corpus-scale exact retrieval and may not scale to a much larger corpus without an indexing change.
+- Document-level aggregation uses the highest-scoring chunk; another policy could change rankings.
+- Null and schema validation at ingestion can be strengthened.
+- Retrieval metrics do not evaluate answer faithfulness, citation support, or user satisfaction.
+- Context helper modules are not yet integrated into the live RAG pipeline; context ordering, filtering, and deduplication therefore do not affect generated answers.
+- The context token limit counts assembled context only, not system/user prompt overhead or generation tokens.
+- There is no HTTP API, UI, streaming, hosted vector database, or production observability layer.
 
-  Sets                                Collections of unique values,
-                                      similar to Java `HashSet`.
+## Development roadmap
 
-  `pathlib.Path`                      Object-oriented filesystem paths
-                                      and file operations.
+These items are future work, not implemented capabilities:
 
-  JSON and JSONL                      JSON serializes records; JSONL
-                                      stores one JSON record per line.
+- Integrate context selection, deduplication, and ordering into `RAGPipeline`; define and test how these policies affect source labels and citations.
+- Account for prompt overhead and model input limits when budgeting context; evaluate optional context compression.
+- Evaluate generated answers for faithfulness, relevancy, context precision/recall, and citation support.
+- Add an API with request/response schemas, streaming, logging, error handling, and observability.
+- Explore query rewriting, multi-query retrieval, metadata filtering, and Cross-Encoder reranking, measuring each against the existing retrieval baseline.
+- Benchmark corpus scale, latency, and retrieval quality before selecting infrastructure changes such as approximate or hosted vector search.
 
-  NumPy arrays                        Dense numeric matrices and vector
-                                      operations used for embeddings and
-                                      ranking.
+## Interview topics
 
-  Pytest assertions                   Assertions fail a test when an
-                                      expected condition is false;
-                                      `pytest.approx` handles
-                                      floating-point comparisons.
-
-  List comprehensions                 Concise syntax for building a list
-                                      from an iterable, similar to
-                                      mapping a collection in Java.
-
-  Type hints                          Optional type annotations that
-                                      document expected parameter and
-                                      return types.
-  -----------------------------------------------------------------------
-
-## Interview preparation
-
-The project provides hands-on examples for explaining the following
-topics in interviews:
-
-1.  Document ingestion, validation, and normalization.
-2.  Fixed-size versus recursive chunking and the effect of overlap.
-3.  Chunk IDs, parent document IDs, and metadata preservation.
-4.  Embeddings, vector dimensions, and semantic similarity.
-5.  Cosine similarity, L2 normalization, and dot-product search.
-6.  Dense vector retrieval versus lexical retrieval.
-7.  BM25, term frequency, inverse document frequency, and length
-    normalization.
-8.  Vocabulary mismatch and semantic retrieval.
-9.  Hybrid retrieval and Reciprocal Rank Fusion.
-10. Why rank fusion is useful when raw retrieval scores are not directly
-    comparable.
-11. Qrels, judged queries, incomplete relevance labels, and evaluation
-    boundaries.
-12. Recall@K, Precision@K, MRR@K, and macro averaging.
-13. Mapping chunk-level results to document-level relevance labels.
-14. Consistent document aggregation and fair retrieval comparisons.
-15. Failure analysis, relevance-label quality, and the difference
-    between retrieval errors and ground-truth errors.
-
-## Known limitations
-
--   The SciFact qrels are incomplete; an unjudged document must not
-    automatically be treated as irrelevant.
--   The manual relevance audit is incomplete. Only query ID `13` has
-    been confirmed as a qrels mismatch so far.
--   Current document-level evaluation uses the highest-scoring chunk per
-    parent document. Other aggregation strategies may produce different
-    rankings.
--   Full-candidate retrieval is useful for an exhaustive baseline but
-    can become expensive as the corpus grows.
--   The local dataset and evaluation set are relatively small; results
-    should not be generalized to all domains.
--   Source-document null and schema validation can be strengthened.
--   More integration tests are needed for BM25, RRF, and the end-to-end
-    evaluation pipeline.
--   Retrieval metrics evaluate retrieval ranking, not the factual
-    correctness or faithfulness of an LLM-generated answer.
-
-## Phase 2 -- Roadmap
-
-The following stages are planned work. They are not claims that the
-features are already implemented.
-
-### Step 7 -- Build the RAG generation pipeline (next)
-
--   Accept a user query.
--   Run hybrid retrieval to find relevant passages.
--   Select and assemble context from the ranked passages.
--   Construct a prompt with clear instructions and source context.
--   Integrate an LLM and generate an answer grounded in retrieved
-    documents.
--   Return source references/citations with the answer.
--   Handle cases where retrieval does not provide sufficient evidence.
-
-### Step 8 -- Context engineering
-
--   Select and order context passages.
--   Manage the available token budget.
--   Handle duplicate and irrelevant chunks.
--   Explore context compression where appropriate.
--   Preserve source attribution through context assembly.
-
-### Step 9 -- RAG evaluation
-
--   Evaluate faithfulness and answer relevancy.
--   Evaluate context precision and context recall.
--   Compare generated answers with their source documents.
--   Inspect hallucinations and unsupported claims.
-
-### Step 10 -- Production engineering
-
--   Integrate the pipeline with FastAPI and define request/response
-    schemas.
--   Support streaming responses.
--   Add logging, observability, and error handling.
--   Optimize latency, throughput, and resource usage.
-
-### Step 11 -- Advanced RAG
-
--   Explore query rewriting and query expansion.
--   Add Cross-Encoder reranking.
--   Add metadata filtering and multi-query retrieval.
--   Compare retrieval and RAG quality using evaluation results.
+Use RETRIEVA to explain document ingestion and normalization, recursive chunk boundaries and overlap, parent/child IDs, embedding normalization, exact dot-product search, BM25 and vocabulary mismatch, RRF, judged-query evaluation, macro averaging, document aggregation, retrieval failure analysis, source citation mapping, dependency injection, and the limits of prompt-based grounding.

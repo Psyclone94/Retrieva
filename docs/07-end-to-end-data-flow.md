@@ -44,7 +44,7 @@ flowchart TD
     class C2,P,L,O,U generate
 ```
 
-The Python CLI entry points are `python -m src.main` for ingestion, `python -m src.run_vector_search` for embedding/search setup, `python -m src.run_hybrid_search` for a sample fused query, `python -m src.evaluation.evaluate_retrieval` for evaluation, and `python -m src.rag.run_rag` for interactive RAG. See root `README.md` for installation notes and caveats around declared dependencies.
+The Python CLI entry points are `python -m src.main` for ingestion, `python -m src.search_runners.run_vector_search` for embedding/search setup, `python -m src.search_runners.run_hybrid_search` for a sample fused query, `python -m src.evaluation.evaluate_retrieval` for evaluation, and `python -m src.rag.run_rag` for interactive RAG. See root `README.md` for installation notes and caveats around declared dependencies.
 
 ## Why needed / decisions / interview focus
 

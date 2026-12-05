@@ -6,7 +6,7 @@ Dense retrieval maps passages and a query into vectors, then ranks passages by v
 
 `src/embeddings/embedding_model.py` defines `MODEL_NAME = "sentence-transformers/all-MiniLM-L6-v2"`, `load_embedding_model()`, and `generate_embeddings(texts)`. The model produces 384 values per text. The reusable helper calls `encode(..., convert_to_numpy=True, show_progress_bar=True)` without requesting normalization. In contrast, executable search and evaluation paths explicitly set `normalize_embeddings=True` for document and query encodings.
 
-`src/run_vector_search.py` reads chunks, loads the model, loads `data/processed/embeddings.npy` when present or encodes chunk text and saves it using `src/embeddings/embedding_store.py:save_embeddings()`. It validates a 2D matrix with shape `(len(chunks), 384)`. The stored matrix is positional: row `i` is expected to correspond to chunk `i`, so regenerating/reordering chunks requires regenerating the embeddings.
+`src/search_runners/run_vector_search.py` reads chunks, loads the model, loads `data/processed/embeddings.npy` when present or encodes chunk text and saves it using `src/embeddings/embedding_store.py:save_embeddings()`. It validates a 2D matrix with shape `(len(chunks), 384)`. The stored matrix is positional: row `i` is expected to correspond to chunk `i`, so regenerating/reordering chunks requires regenerating the embeddings.
 
 ## Ranking
 

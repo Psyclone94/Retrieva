@@ -13,15 +13,15 @@ class RAGPipeline:
         retriever=None,
         llm=None,
         top_k: int = 5,
-        max_context_chars: int = 12000
+        max_context_tokens: int = 4000
     ):
 
         if top_k <= 0:
             raise ValueError("top_k must be greater than zero")
 
-        if max_context_chars <= 0:
+        if max_context_tokens <= 0:
             raise ValueError(
-                "max_context_chars must be greater than zero"
+                "max_context_tokens must be greater than zero"
             )
 
         # Initialize components once
@@ -29,7 +29,7 @@ class RAGPipeline:
         self.llm = llm or GroqLLM()
 
         self.top_k = top_k
-        self.max_context_chars = max_context_chars
+        self.max_context_tokens = max_context_tokens
 
     def ask(self, query: str) -> dict:
 
@@ -45,7 +45,7 @@ class RAGPipeline:
         # 3. Assemble context and source metadata
         context_result = assemble_context(
             retrieved_chunks,
-            max_context_chars=self.max_context_chars
+            max_context_tokens=self.max_context_tokens
         )
 
         context = context_result["context"]

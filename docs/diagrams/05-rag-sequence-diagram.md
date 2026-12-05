@@ -24,7 +24,7 @@ sequenceDiagram
     BM-->>HR: ranked lexical chunk records
     Note over HR: RRF by chunk_id, then parent document deduplication
     HR-->>RP: top-K unique document records
-    RP->>CB: assemble_context(records, max_context_chars)
+    RP->>CB: assemble_context(records, max_context_tokens)
     CB-->>RP: context and ordered source metadata
     alt Context is empty
         RP-->>User: no_context response, empty sources

@@ -24,8 +24,8 @@ Dataset figures recorded by the repository: 5,183 corpus documents, 1,109 querie
 | Capability | Status | Entry points / modules |
 | --- | --- | --- |
 | Inspect, load, validate, normalize, chunk, and persist corpus | Implemented | `src/ingestion/`, `src/main.py` |
-| Persist normalized 384-dimensional embeddings and dense search | Implemented | `src/embeddings/`, `src/retrieval/vector_search.py`, `src/run_vector_search.py` |
-| BM25 and RRF hybrid retrieval | Implemented | `src/retrieval/`, `src/run_hybrid_search.py` |
+| Persist normalized 384-dimensional embeddings and dense search | Implemented | `src/embeddings/`, `src/retrieval/vector_search.py`, `src/search_runners/run_vector_search.py` |
+| BM25 and RRF hybrid retrieval | Implemented | `src/retrieval/`, `src/search_runners/run_hybrid_search.py` |
 | Recall@K, Precision@K, MRR@K and query-level failure analysis | Implemented in source | `src/evaluation/` |
 | Interactive RAG orchestration, context, prompts, Groq client | Implemented in source | `src/rag/`, `src/rag/run_rag.py` |
 | Production API, web UI, hosted vector database, automated quality monitoring | Not present; future work | — |

@@ -31,7 +31,7 @@ This recorded run has Vector highest on Recall@5, Recall@10, and the two precisi
 
 `src/evaluation/failure_analysis.py:generate_failure_analysis()` reruns each method for each judged query and writes `reports/retrieval_failure_analysis.csv`. `analyze_query()` records relevant IDs, per-method recall/MRR, first relevant rank, retrieved IDs, whether each method found anything, method disagreement, best recall method, and failure category. `src/evaluation/create_manual_audit.py` prepares a pending human-review CSV for selected suspected qrels mismatches. The checked-in README records 35 complete-failure cases and 15 audit rows across 14 candidate queries; those suspected mismatches are not verified labels. Failure counts depend on qrels completeness and chosen cutoff and do not prove the retriever has no relevant content.
 
-The code computes retrieval metrics, not generated-answer faithfulness, citation correctness, latency, or user satisfaction. A human relevance audit and answer-level evaluation remain future work.
+The code computes retrieval metrics, not generated-answer faithfulness, citation correctness, latency, or user satisfaction. The candidate human relevance audit is prepared but requires review; see the [manual relevance-checking workflow](../README_RETRIEVA_latest.md#manual-relevance-checking-next-evaluation-activity). Answer-level evaluation remains future work.
 
 ## Why needed / decisions / interview focus
 

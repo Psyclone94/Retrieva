@@ -24,7 +24,7 @@ flowchart LR
     D --> T[Top-K unique source documents]
 ```
 
-The interactive path is `src/rag/retriever.py:HybridRetriever`: it loads chunks, embeddings, and the embedding model once at construction, builds BM25 once, normalizes query embeddings, and chooses `candidate_k = min(max(self.candidate_k, top_k), len(chunks))`. Its default candidate_k is 20. The standalone `src/run_hybrid_search.py` uses 10 candidates per method and displays five unique documents.
+The interactive path is `src/rag/retriever.py:HybridRetriever`: it loads chunks, embeddings, and the embedding model once at construction, builds BM25 once, normalizes query embeddings, and chooses `candidate_k = min(max(self.candidate_k, top_k), len(chunks))`. Its default candidate_k is 20. The standalone `src/search_runners/run_hybrid_search.py` uses 10 candidates per method and displays five unique documents.
 
 ## Why needed / decisions / interview focus
 
