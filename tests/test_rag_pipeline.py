@@ -16,7 +16,8 @@ def mock_retriever():
             "chunk_id": "doc1_chunk_0",
             "document_id": "doc1",
             "title": "Lung Cancer Research",
-            "text": "Research findings about lung cancer treatment."
+            "text": "Research findings about lung cancer treatment.",
+            "rrf_score": 0.03
         }
     ]
 
@@ -34,11 +35,29 @@ def mock_llm():
     return llm
 
 
-def test_successful_rag_pipeline(mock_retriever, mock_llm):
+@pytest.fixture
+def mock_relevance_checker():
+
+    checker = Mock()
+    checker.check.side_effect = lambda query, chunks: {
+        "is_relevant": bool(chunks),
+        "max_similarity": 0.8 if chunks else 0.0,
+        "relevant_chunks": chunks,
+    }
+
+    return checker
+
+
+def test_successful_rag_pipeline(
+    mock_retriever,
+    mock_llm,
+    mock_relevance_checker
+):
 
     pipeline = RAGPipeline(
         retriever=mock_retriever,
-        llm=mock_llm
+        llm=mock_llm,
+        relevance_checker=mock_relevance_checker
     )
 
     result = pipeline.ask("What are lung cancer treatments?")
@@ -52,13 +71,18 @@ def test_successful_rag_pipeline(mock_retriever, mock_llm):
     mock_llm.generate.assert_called_once()
 
 
-def test_empty_retrieval(mock_retriever, mock_llm):
+def test_empty_retrieval(
+    mock_retriever,
+    mock_llm,
+    mock_relevance_checker
+):
 
     mock_retriever.retrieve.return_value = []
 
     pipeline = RAGPipeline(
         retriever=mock_retriever,
-        llm=mock_llm
+        llm=mock_llm,
+        relevance_checker=mock_relevance_checker
     )
 
     result = pipeline.ask("What are lung cancer treatments?")
@@ -68,13 +92,15 @@ def test_empty_retrieval(mock_retriever, mock_llm):
 
     # LLM must not be called without context
     mock_llm.generate.assert_not_called()
+    mock_relevance_checker.check.assert_not_called()
 
 
-def test_invalid_query(mock_retriever, mock_llm):
+def test_invalid_query(mock_retriever, mock_llm, mock_relevance_checker):
 
     pipeline = RAGPipeline(
         retriever=mock_retriever,
-        llm=mock_llm
+        llm=mock_llm,
+        relevance_checker=mock_relevance_checker
     )
 
     with pytest.raises(ValueError):
@@ -84,11 +110,16 @@ def test_invalid_query(mock_retriever, mock_llm):
     mock_llm.generate.assert_not_called()
 
 
-def test_source_metadata_preserved(mock_retriever, mock_llm):
+def test_source_metadata_preserved(
+    mock_retriever,
+    mock_llm,
+    mock_relevance_checker
+):
 
     pipeline = RAGPipeline(
         retriever=mock_retriever,
-        llm=mock_llm
+        llm=mock_llm,
+        relevance_checker=mock_relevance_checker
     )
 
     result = pipeline.ask("Explain lung cancer.")
@@ -101,11 +132,16 @@ def test_source_metadata_preserved(mock_retriever, mock_llm):
     assert source["chunk_id"] == "doc1_chunk_0"
 
 
-def test_llm_receives_retrieved_context(mock_retriever, mock_llm):
+def test_llm_receives_retrieved_context(
+    mock_retriever,
+    mock_llm,
+    mock_relevance_checker
+):
 
     pipeline = RAGPipeline(
         retriever=mock_retriever,
-        llm=mock_llm
+        llm=mock_llm,
+        relevance_checker=mock_relevance_checker
     )
 
     pipeline.ask("Explain lung cancer.")
